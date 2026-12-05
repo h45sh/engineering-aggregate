@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -46,6 +47,23 @@ def run_hook(hook_name, *args):
             cmd = f'"{candidate}" ' + " ".join(f'"{a}"' for a in args)
             run_cmd(cmd)
             break
+
+
+def _strip_bullet(line: str) -> str:
+    """Strip only the leading markdown list marker without eating bold '**'."""
+    return re.sub(r"^[-*]\s+", "", line.strip())
+
+
+def find_workspace_knowledge(cwd: Path | None = None) -> Path | None:
+    """Walk up to 3 parent levels to find a parent workspace .agents/knowledge dir."""
+    base = (cwd or Path.cwd()).resolve()
+    local_k = (base / KNOWLEDGE_DIR).resolve()
+    for parent in list(base.parents)[:3]:
+        candidate = parent / ".agents" / "knowledge"
+        if candidate.exists() and candidate.resolve() != local_k:
+            if (candidate / "repos.json").exists() or (candidate / "workspace-map.md").exists():
+                return candidate
+    return None
 
 
 def load_index():
@@ -126,10 +144,24 @@ def cmd_inherit(args):
         if agents_md.exists():
             for line in agents_md.read_text(encoding="utf-8").splitlines():
                 s = line.strip()
-                if (s.startswith("- ") or s.startswith("* ") or (s.startswith("**") and ":" in s)) and len(s) > 5:
-                    brief_bullets.append(f"[GLOBAL] {s.lstrip('-* ')}")
+                if (s.startswith("- ") or s.startswith("* ")) and len(s) > 5:
+                    brief_bullets.append(f"[GLOBAL] {_strip_bullet(s)}")
                     if len(brief_bullets) >= 3:
                         break
+
+        # Parent workspace knowledge (max 2 rules, respecting commercial isolation)
+        ws_knowledge = find_workspace_knowledge()
+        if ws_knowledge:
+            ws_inv = ws_knowledge / "invariants.md"
+            if ws_inv.exists():
+                ws_count = 0
+                for line in ws_inv.read_text(encoding="utf-8").splitlines():
+                    s = line.strip()
+                    if (s.startswith("- ") or s.startswith("* ")) and len(s) > 5:
+                        brief_bullets.append(f"[WORKSPACE] {_strip_bullet(s)}")
+                        ws_count += 1
+                        if ws_count >= 2:
+                            break
 
         # Matched domain rules (extract actionable bullets, max 2 per domain)
         for domain in sorted(matched_domains):
@@ -139,7 +171,7 @@ def cmd_inherit(args):
                 for line in domain_file.read_text(encoding="utf-8").splitlines():
                     s = line.strip()
                     if (s.startswith("- ") or s.startswith("* ")) and len(s) > 5:
-                        brief_bullets.append(f"[{domain.upper()}] {s.lstrip('-* ')}")
+                        brief_bullets.append(f"[{domain.upper()}] {_strip_bullet(s)}")
                         count += 1
                         if count >= 2:
                             break
@@ -476,18 +508,24 @@ def cmd_deslop(args):
     3. Accumulated TODO/FIXME debt that agents will emulate as canonical style.
     """
     print("=== RUNNING CODEBASE ANTI-ENTROPY SWEEP (DE-SLOP) ===")
-    root = Path(".")
-    
+    root = Path(getattr(args, "path", None) or ".")
+
     # 1. Scan for escape hatch comments
     print("\n[1/3] Scanning for escape-hatch comments (TODO/FIXME/HACK)...")
     comment_pattern = re.compile(r"\b(TODO|FIXME|HACK|WORKAROUND)\b:?\s*(.*)", re.IGNORECASE)
     total_excuses = 0
     scanned_extensions = [".ts", ".tsx", ".js", ".jsx", ".py", ".rs", ".go", ".cpp", ".h"]
+    ignored_dirs = {
+        "node_modules", "target", "dist", "build", "venv", ".venv",
+        "scripts", "staticfiles", "media", "vendor", "__pycache__",
+        ".mypy_cache", "htmlcov", ".scratch",
+    }
 
     for ext in scanned_extensions:
         for p in root.rglob(f"*{ext}"):
-            # ignore hidden, vendor, node_modules, build directories, and tooling scripts
-            if any(part.startswith(".") or part in ["node_modules", "target", "dist", "build", "venv", ".venv", "scripts"] for part in p.parts):
+            if any(part.startswith(".") or part in ignored_dirs for part in p.parts):
+                continue
+            if p.name.endswith((".min.js", ".min.css")):
                 continue
             try:
                 for idx, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
@@ -584,6 +622,104 @@ def cmd_sync(args):
     print(f"✅ Sync complete: Registered {count_added} new domains into {INDEX_FILE}.")
 
 
+def _audit_single_repo(repo_path: Path, repo_type: str = "repo") -> dict:
+    """Audit one repository against workspace baseline standards."""
+    issues = []
+    warnings = []
+
+    if repo_type == "skill":
+        skill_md = repo_path / "SKILL.md"
+        if not skill_md.exists():
+            issues.append("missing SKILL.md")
+        else:
+            text = skill_md.read_text(encoding="utf-8", errors="ignore")
+            if "/Documents/" in text or "~/Documents/" in text:
+                issues.append("stale ~/Documents/ path in SKILL.md")
+        status = "FAIL" if issues else "PASS"
+        return {
+            "repo": repo_path.name,
+            "path": str(repo_path),
+            "status": status,
+            "issues": issues,
+            "warnings": warnings,
+        }
+
+    agents_md = repo_path / "AGENTS.md"
+    if not agents_md.exists():
+        issues.append("missing AGENTS.md")
+    else:
+        text = agents_md.read_text(encoding="utf-8", errors="ignore")
+        line_count = len(text.splitlines())
+        if line_count > 250:
+            warnings.append(f"AGENTS.md is {line_count} lines (>250 budget)")
+        if "/Documents/" in text or "~/Documents/" in text:
+            issues.append("stale ~/Documents/ path in AGENTS.md")
+
+    has_tooling = any(
+        (repo_path / f).exists()
+        for f in (
+            "pyproject.toml", "package.json", "scripts/verify.sh", "Makefile",
+            "api/pyproject.toml", "web/package.json",
+        )
+    )
+    if not has_tooling:
+        warnings.append("no pyproject.toml/package.json/verify.sh")
+
+    if not (repo_path / ".agents" / "knowledge").exists():
+        warnings.append("missing .agents/knowledge/")
+
+    if not (repo_path / "GLOSSARY.md").exists() and not (repo_path / "docs" / "adr").exists():
+        warnings.append("missing GLOSSARY.md and docs/adr/")
+
+    status = "FAIL" if issues else ("WARN" if warnings else "PASS")
+    return {
+        "repo": repo_path.name,
+        "path": str(repo_path),
+        "status": status,
+        "issues": issues,
+        "warnings": warnings,
+    }
+
+
+def cmd_audit(args):
+    """Audit repositories against workspace baseline standards."""
+    ws_root = Path(getattr(args, "workspace", None) or ".").resolve()
+    repos_file = ws_root / ".agents" / "knowledge" / "repos.json"
+    targets: list[tuple[Path, str]] = []
+
+    if getattr(args, "repos", None):
+        targets = [((ws_root / r).resolve(), "repo") for r in args.repos]
+    elif repos_file.exists():
+        data = json.loads(repos_file.read_text(encoding="utf-8"))
+        for entry in data.get("repos", []):
+            p = (ws_root / entry["path"]).resolve()
+            if p.exists():
+                targets.append((p, entry.get("type", "repo")))
+    else:
+        for group in ("oss", "personal", "commercial", "skills"):
+            gdir = ws_root / group
+            if gdir.is_dir():
+                for child in sorted(gdir.iterdir()):
+                    if (child / ".git").exists():
+                        targets.append((child, "skill" if group == "skills" else "repo"))
+
+    results = [_audit_single_repo(p, rtype) for p, rtype in targets]
+    if getattr(args, "json", False):
+        print(json.dumps(results, indent=2))
+        return
+
+    print("=== WORKSPACE STANDARDS AUDIT ===")
+    for r in results:
+        notes = r["issues"] + r["warnings"]
+        detail = "; ".join(notes) if notes else "all baseline checks passed"
+        print(f"  [{r['status']:4s}] {r['repo']:<22s} ({detail})")
+    fails = sum(1 for r in results if r["status"] == "FAIL")
+    warns = sum(1 for r in results if r["status"] == "WARN")
+    print(f"Summary: {len(results)} repos audited | {fails} fail | {warns} warn")
+    if fails:
+        sys.exit(1)
+
+
 def cmd_test(args):
     """
     Built-in regression suite verifying that the CLI and hooks remain healthy across evolutions.
@@ -644,9 +780,22 @@ def cmd_test(args):
             auto_file.unlink()
 
         def test_deslop_command(self):
-            # Test deslop sweep runs cleanly
-            d_args = argparse.Namespace()
-            cmd_deslop(d_args)
+            # Test deslop sweep runs cleanly in an isolated directory
+            with tempfile.TemporaryDirectory() as tmpdir:
+                sample = Path(tmpdir) / "app.py"
+                sample.write_text("x = 1\n", encoding="utf-8")
+                d_args = argparse.Namespace(path=tmpdir)
+                cmd_deslop(d_args)
+
+        def test_audit_repo(self):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                repo = Path(tmpdir) / "demo"
+                repo.mkdir()
+                (repo / "AGENTS.md").write_text("# Demo\n- Rule 1\n", encoding="utf-8")
+                (repo / "pyproject.toml").write_text("[project]\nname='demo'\n", encoding="utf-8")
+                res = _audit_single_repo(repo)
+                self.assertEqual(res["status"], "WARN")
+                self.assertIn("missing .agents/knowledge/", res["warnings"])
 
         def test_verification_gate(self):
             # Test that a passing verification command succeeds
@@ -786,6 +935,13 @@ def main():
 
     # deslop (Lauren Tan "Codebase is Memory" sweep)
     p_deslop = subparsers.add_parser("deslop", help="Run codebase anti-entropy sweep for layer DAG leaks and excuse comments")
+    p_deslop.add_argument("--path", type=str, default=".", help="Root path to scan (default: .)")
+
+    # audit (workspace/repo baseline compliance)
+    p_audit = subparsers.add_parser("audit", help="Audit repos against workspace baseline standards")
+    p_audit.add_argument("--workspace", type=str, default=".", help="Workspace root directory")
+    p_audit.add_argument("--repos", nargs="*", help="Specific repo paths to audit")
+    p_audit.add_argument("--json", action="store_true", help="Emit JSON output")
 
     # condense
     p_condense = subparsers.add_parser("condense", help="Run algorithmic budget and reference audit")
@@ -812,6 +968,8 @@ def main():
         cmd_auto_tithe(args)
     elif args.subcommand == "deslop":
         cmd_deslop(args)
+    elif args.subcommand == "audit":
+        cmd_audit(args)
     elif args.subcommand == "condense":
         cmd_condense(args)
     elif args.subcommand == "sync":

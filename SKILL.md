@@ -112,9 +112,14 @@ python3 scripts/agg.py quick-tithe --summary "<1-line summary>" --domain <UI|Sto
 - **Periodic Codebase Hygiene (De-Slop Sweep)**:
   To prevent agents from emulating stale hacks or layer leaks, run:
   ```bash
-  python3 scripts/agg.py deslop
+  python3 scripts/agg.py deslop [--path <dir>]
   ```
   Audits layer DAG seams, escape comments, and flags anti-patterns ready to graduate into linter/compiler rules.
+- **Workspace Standards Audit**:
+  To check repositories against the workspace baseline (`AGENTS.md` line budget, stale paths, tooling config, `.agents/knowledge/`, `GLOSSARY.md` / `docs/adr/`), run:
+  ```bash
+  python3 scripts/agg.py audit [--workspace <dir>] [--repos ...]
+  ```
 
 ---
 
