@@ -62,41 +62,12 @@ Rules never remain mere prose in markdown files if they recur. **The Anti-Patter
 
 ---
 
-## 2. Autonomous Operational Protocol for Agents (Zero-Bloat & Low-Latency)
+## 2. Optional Memory CLI (`scripts/agg.py`)
 
-Agents follow a streamlined, token-budgeted cycle designed to prevent context window bloat and eliminate multi-step round-trip churn:
+Use `scripts/agg.py` when you explicitly want to query or record cross-session memory; skip it when `AGENTS.md` and the repo's own docs/tests are sufficient.
 
-```text
- ┌────────────────────────────────────────────────────────────────────────┐
- │                   THE ZERO-BLOAT AGENT LIFECYCLE                       │
- │                                                                        │
- │   1. PRE-FLIGHT (Compact)        2. EXECUTE TASK      3. ONE-SHOT TITHE│
- │  ┌─────────────────────────┐    ┌──────────────┐    ┌────────────────┐ │
- │  │ python3 scripts/agg.py  │───►│ Write Code   │───►│ python3 scripts│ │
- │  │ inherit --compact ...   │    │ & Run Tests  │    │ /agg.py        │ │
- │  │ (<150 tokens, 1 round)  │    │              │    │ quick-tithe ...│ │
- │  └─────────────────────────┘    └──────────────┘    └────────────────┘ │
- │                                                     (Atomic <50ms,     │
- │                                                      Zero round-trips) │
- └────────────────────────────────────────────────────────────────────────┘
-```
-
-### Step 1: Pre-Flight Inheritance (Task Startup)
-When touching architectural components, core models, or security boundaries, claim a high-density, token-budgeted brief:
-```bash
-python3 scripts/agg.py inherit --compact --files <paths_to_touch> --query "<task_keywords>"
-```
-- **Context Protection**: `--compact` emits single-line bullet invariants ($\le 150$ tokens) rather than raw file dumps.
-- **Gated Execution**: For trivial questions, documentation reads, or typo fixes, **skip inheritance** to preserve context.
-
-### Step 2: Implementation (Pure Focus)
-Execute the requested feature, bugfix, security patch, or refactor. Focus 100% on delivering clean code and passing tests. **Do not let documentation or retrospective debt distract you during coding.**
-
-### Step 3: Paying the Tithe (Post-Implementation — One-Shot Atomic)
-Once tests pass, pay the tithe in **one single command** without conversational round-trip churn:
-```bash
-python3 scripts/agg.py quick-tithe --summary "<1-line summary>" --domain <UI|Storage|Engine|Auth|Security|Refactor> --validated "<rules_confirmed>" --trap "<what_failed_if_any>" --verify-cmd "<test_or_invariant_command>"
-```
+- **Query past invariants:** `python3 scripts/agg.py inherit --compact --files <paths_to_touch> --query "<task_keywords>"`
+- **Record verified findings:** `python3 scripts/agg.py quick-tithe --summary "<1-line summary>" --domain <UI|Storage|Engine|Auth|Security|Refactor> --validated "<rules_confirmed>" --trap "<what_failed_if_any>" --verify-cmd "<test_or_invariant_command>"`
 - **What happens automatically in $<50$ms:**
   1. **Verification Gate**: Executes `--verify-cmd`. If it fails (exit code $\neq 0$), tithe is aborted.
   2. Scaffolds and populates `.agents/threads/thread_<topic>.md` with all 4 Pillars.
